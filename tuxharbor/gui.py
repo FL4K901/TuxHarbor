@@ -754,21 +754,35 @@ class TuxHarborApp(ctk.CTk):
                 command=lambda d=pdir: self.remove_project_dir(d),
             ).pack(side="right", padx=4, pady=2)
 
-    def _perform_scan_sync(self, demo_mode: bool) -> dict[str, Any]:
-        """Execute read-only system scan and return analysis dict (safe to run in worker thread or tests)."""
+    def _scan_options_snapshot(self) -> dict[str, Any]:
+        """Read Tk variables on the main thread; worker threads must never touch Tk state."""
+        return {
+            "scan_apps": bool(self.var_scan_apps.get()),
+            "include_winget": bool(self.var_include_winget.get()),
+            "scan_dev": bool(self.var_scan_dev.get()),
+            "project_dirs": list(self.project_dirs),
+        }
+
+    def _perform_scan_sync(self, demo_mode: bool, options: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Execute read-only system scan and return analysis dict.
+
+        Worker threads must pass `options` from _scan_options_snapshot(); without it the Tk variables
+        are read here, which is only safe on the main thread (tests, synchronous demo load).
+        """
+        opts = options if options is not None else self._scan_options_snapshot()
         apps = (
-            scan_installed_apps(include_winget=bool(self.var_include_winget.get()), demo_mode=demo_mode)
-            if (self.var_scan_apps.get() or demo_mode)
+            scan_installed_apps(include_winget=opts["include_winget"], demo_mode=demo_mode)
+            if (opts["scan_apps"] or demo_mode)
             else []
         )
         dev_env = (
             scan_dev_environment(demo_mode=demo_mode)
-            if (self.var_scan_dev.get() or demo_mode)
+            if (opts["scan_dev"] or demo_mode)
             else DevEnvironment()
         )
         projects = (
-            scan_projects_folders(list(self.project_dirs), demo_mode=demo_mode)
-            if (self.project_dirs or demo_mode)
+            scan_projects_folders(list(opts["project_dirs"]), demo_mode=demo_mode)
+            if (opts["project_dirs"] or demo_mode)
             else []
         )
 
@@ -819,9 +833,11 @@ class TuxHarborApp(ctk.CTk):
             text_color=PALETTE["teal"],
         )
 
+        scan_options = self._scan_options_snapshot()
+
         def worker() -> None:
             try:
-                result = self._perform_scan_sync(demo_mode=demo_mode)
+                result = self._perform_scan_sync(demo_mode=demo_mode, options=scan_options)
                 self.after(0, lambda r=result: self._on_scan_complete(r))
             except Exception as exc:
                 err_msg = str(exc) or exc.__class__.__name__
@@ -3215,6 +3231,7 @@ class TuxHarborApp(ctk.CTk):
                 res = apply_plan_on_linux(
                     plan_copy,
                     dry_run=dry_run,
+                    graphical=True,
                     log_callback=lambda ln: self.after(0, lambda text=ln: self._append_linux_log(text)),
                 )
                 summary = f"\nFinished! Succeeded: {len(res['succeeded'])}, Failed: {len(res['failed'])}, Web/Manual: {len(res['manual'])}"

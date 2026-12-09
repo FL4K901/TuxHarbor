@@ -19,6 +19,40 @@ from tuxharbor.models import (
 )
 
 
+# Large Flatpak runtimes and first-time distro installs routinely take longer than a few minutes
+INSTALL_TIMEOUT_SECONDS = 3600
+
+PM_BINARIES: dict[str, str] = {"apt": "apt-get", "dnf": "dnf", "pacman": "pacman", "zypper": "zypper"}
+
+
+def _privilege_prefix(graphical: bool = False) -> list[str]:
+    """Pick how to elevate package-manager commands.
+
+    A GUI started from a desktop launcher has no terminal, so `sudo` cannot ask for a password there;
+    `pkexec` shows the desktop's own authentication dialog instead. Already-root sessions on systems
+    without sudo (e.g. containers) need no prefix at all.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    is_root = bool(geteuid is not None and geteuid() == 0)
+    if is_root and not shutil.which("sudo"):
+        return []
+    if graphical and not is_root and shutil.which("pkexec"):
+        return ["pkexec"]
+    return ["sudo"]
+
+
+def _resolve_package_manager(detected: str, plan: dict[str, Any]) -> str:
+    """Honour the plan's explicit target_distro when that package manager really exists on this system."""
+    target = str(plan.get("target_distro", "auto") or "auto").lower()
+    if target in PM_BINARIES and target != detected and shutil.which(PM_BINARIES[target]):
+        return target
+    return detected
+
+
+def _str_list(raw: Any) -> list[str]:
+    return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+
+
 def detect_linux_environment() -> dict[str, Any]:
     """Detect Linux distro, package manager, Flatpak availability, and desktop environment."""
     is_linux = platform.system() == "Linux"
@@ -84,18 +118,19 @@ def _safe_pm_list(raw_pkgs: Any) -> list[str]:
     return [p.strip() for p in raw_pkgs if isinstance(p, str) and is_safe_package_name(p.strip())]
 
 
-def _pm_install_cmd(pm: str, pkgs: list[str]) -> list[str]:
+def _pm_install_cmd(pm: str, pkgs: list[str], prefix: list[str] | None = None) -> list[str]:
     safe = _safe_pm_list(pkgs)
     if not safe:
         return []
+    elevate = ["sudo"] if prefix is None else list(prefix)
     if pm == "apt":
-        return ["sudo", "apt-get", "install", "-y", "--", *safe]
+        return [*elevate, "apt-get", "install", "-y", "--", *safe]
     if pm == "dnf":
-        return ["sudo", "dnf", "install", "-y", "--", *safe]
+        return [*elevate, "dnf", "install", "-y", "--", *safe]
     if pm == "pacman":
-        return ["sudo", "pacman", "-S", "--needed", "--noconfirm", "--", *safe]
+        return [*elevate, "pacman", "-S", "--needed", "--noconfirm", "--", *safe]
     if pm == "zypper":
-        return ["sudo", "zypper", "--non-interactive", "install", "--", *safe]
+        return [*elevate, "zypper", "--non-interactive", "install", "--", *safe]
     return []
 
 
@@ -108,7 +143,7 @@ def inspect_plan_on_linux(plan: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(plan, dict):
         raise ValueError("Invalid migration plan format (expected JSON object).")
     env = detect_linux_environment()
-    pm = env["package_manager"]
+    pm = _resolve_package_manager(env["package_manager"], plan) if env["package_manager"] else ""
     prefer_flatpak = bool(plan.get("prefer_flatpak", True))
     installed_fp = _installed_flatpaks() if env["is_linux"] else set()
 
@@ -165,8 +200,8 @@ def inspect_plan_on_linux(plan: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    valid_exts = [e for e in (plan.get("vscode_extensions", []) or []) if isinstance(e, str) and is_safe_vscode_extension(e.strip())]
-    valid_npm = [p for p in (plan.get("npm_globals", []) or []) if isinstance(p, str) and is_safe_npm_package(p.strip())]
+    valid_exts = [e for e in _str_list(plan.get("vscode_extensions")) if is_safe_vscode_extension(e.strip())]
+    valid_npm = [p for p in _str_list(plan.get("npm_globals")) if is_safe_npm_package(p.strip())]
 
     return {
         "environment": env,
@@ -180,16 +215,24 @@ def apply_plan_on_linux(
     plan: dict[str, Any],
     dry_run: bool = True,
     log_callback: Callable[[str], None] | None = None,
+    graphical: bool = False,
 ) -> dict[str, Any]:
-    """Apply or dry-run a TuxHarbor migration plan natively on Linux (strictly shell=False)."""
+    """Apply or dry-run a TuxHarbor migration plan natively on Linux (strictly shell=False).
+
+    Pass graphical=True from the desktop GUI: elevation then goes through pkexec (no terminal needed)
+    and distro packages are installed in one transaction so the user authenticates once.
+    """
     if not isinstance(plan, dict):
         raise ValueError("Invalid migration plan format (expected JSON object).")
     env = detect_linux_environment()
     if not env["is_linux"] and not dry_run:
         raise RuntimeError("Live installation can only run on Linux. Use Dry Run to preview on Windows/macOS.")
 
-    pm = env["package_manager"] or "apt"
+    pm = _resolve_package_manager(env["package_manager"] or "apt", plan)
     prefer_flatpak = bool(plan.get("prefer_flatpak", True))
+    prefix = _privilege_prefix(graphical=graphical)
+    batch_native = graphical and not dry_run and prefix == ["pkexec"]
+    native_batch: list[tuple[str, list[str]]] = []
     logs: list[str] = []
     succeeded: list[str] = []
     failed: list[str] = []
@@ -203,6 +246,17 @@ def apply_plan_on_linux(
             except Exception:
                 pass
 
+    def run_cmd(cmd: list[str]) -> tuple[bool, str]:
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS, shell=False)
+        except subprocess.TimeoutExpired:
+            return False, f"timed out after {INSTALL_TIMEOUT_SECONDS // 60} minutes"
+        except OSError as exc:
+            return False, str(exc)
+        if res.returncode == 0:
+            return True, ""
+        return False, " ".join((res.stderr or res.stdout or "").strip().splitlines()[-1:])
+
     def exec_step(label: str, cmd: list[str]) -> None:
         if not cmd:
             return
@@ -212,18 +266,19 @@ def apply_plan_on_linux(
             succeeded.append(label)
             return
         emit(f"[run] {label}: {cmd_str}")
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300, shell=False)
-            if res.returncode == 0:
-                emit(f"[ok] {label}")
-                succeeded.append(label)
-            else:
-                err_tail = (res.stderr or res.stdout or "").strip().splitlines()[-1:]
-                emit(f"[fail] {label}: {' '.join(err_tail)}")
-                failed.append(label)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            emit(f"[fail] {label}: {exc}")
+        ok, err = run_cmd(cmd)
+        if ok:
+            emit(f"[ok] {label}")
+            succeeded.append(label)
+        else:
+            emit(f"[fail] {label}: {err}")
             failed.append(label)
+
+    def install_native(label: str, pkgs: list[str]) -> None:
+        if batch_native:
+            native_batch.append((label, pkgs))
+        else:
+            exec_step(label, _pm_install_cmd(pm, pkgs, prefix))
 
     raw_apps = plan.get("apps", [])
     apps_list = [a for a in raw_apps if isinstance(a, dict)] if isinstance(raw_apps, list) else []
@@ -237,7 +292,7 @@ def apply_plan_on_linux(
     )
     if needs_flatpak:
         if not env["has_flatpak"]:
-            exec_step("Flatpak", _pm_install_cmd(pm, ["flatpak"]))
+            exec_step("Flatpak", _pm_install_cmd(pm, ["flatpak"], prefix))
         exec_step(
             "Flathub Remote",
             [
@@ -276,15 +331,33 @@ def apply_plan_on_linux(
             continue
 
         if app_type == "cli" and pm_pkgs:
-            exec_step(name, _pm_install_cmd(pm, pm_pkgs))
+            install_native(name, pm_pkgs)
         elif prefer_flatpak and fp_id:
             exec_step(name, ["flatpak", "install", "-y", "flathub", fp_id])
         elif pm_pkgs:
-            exec_step(name, _pm_install_cmd(pm, pm_pkgs))
+            install_native(name, pm_pkgs)
         elif fp_id:
             exec_step(name, ["flatpak", "install", "-y", "flathub", fp_id])
         elif url:
             manual.append({"name": name, "kind": "manual", "url": url})
+
+    # Graphical mode: one elevated transaction (one password prompt) for every distro package.
+    # If that transaction fails (e.g. one package name is unknown), retry per app to isolate the culprit.
+    if len(native_batch) == 1:
+        exec_step(native_batch[0][0], _pm_install_cmd(pm, native_batch[0][1], prefix))
+    elif native_batch:
+        all_pkgs = list(dict.fromkeys(p for _, pkgs in native_batch for p in pkgs))
+        batch_cmd = _pm_install_cmd(pm, all_pkgs, prefix)
+        emit(f"[run] System packages ({len(native_batch)} apps): {shlex.join(batch_cmd)}")
+        ok, err = run_cmd(batch_cmd)
+        if ok:
+            for label, _ in native_batch:
+                emit(f"[ok] {label}")
+                succeeded.append(label)
+        else:
+            emit(f"[info] Combined install failed ({err}); retrying each app separately...")
+            for label, pkgs in native_batch:
+                exec_step(label, _pm_install_cmd(pm, pkgs, prefix))
 
     # VS Code extensions
     code_bin = shutil.which("code")

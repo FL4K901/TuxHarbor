@@ -424,7 +424,8 @@ def generate_html_report(
         </section>"""
 
     # VS Code extensions section
-    exts = plan.get("vscode_extensions", []) or []
+    raw_exts = plan.get("vscode_extensions")
+    exts = [e for e in raw_exts if isinstance(e, str)] if isinstance(raw_exts, list) else []
     ext_section = ""
     if exts:
         chips = "".join(f'<span class="chip">{_e(e)}</span>' for e in exts)
@@ -435,7 +436,8 @@ def generate_html_report(
         </section>"""
 
     # Global npm packages section
-    npm_globals = plan.get("npm_globals", []) or []
+    raw_npm = plan.get("npm_globals")
+    npm_globals = [p for p in raw_npm if isinstance(p, str)] if isinstance(raw_npm, list) else []
     npm_section = ""
     if npm_globals:
         chips = "".join(f'<span class="chip">{_e(p)}</span>' for p in npm_globals)

@@ -1,8 +1,8 @@
 """TuxHarbor — Open-source Windows-to-Linux migration analyzer, alternative finder & automated setup generator."""
 
 __app_name__ = "TuxHarbor"
-__version__ = "1.0.0"
-__repo_url__ = "https://github.com/tuxharbor/tuxharbor"
+__version__ = "1.0.1"
+__repo_url__ = "https://github.com/FL4K901/TuxHarbor"
 
 # Exact 3-line Trademark & As-Is Legal Notice (embedded in GUI About/Legal, HTML report footer, and Bash script)
 LEGAL_NOTICE_LINES = (

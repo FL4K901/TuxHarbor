@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tuxharbor"
-version = "1.0.0"
+version = "1.0.1"
 description = "Open-source Windows-to-Linux migration analyzer, alternative finder & automated setup generator"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 keywords = ["linux", "windows", "migration", "flatpak", "desktop", "open-source"]
 dependencies = [
-  "customtkinter>=5.2",
+  "customtkinter>=5.2,<7",
 ]
 
 [project.scripts]

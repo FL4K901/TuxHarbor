@@ -361,7 +361,7 @@ def _scan_winget(include_system_noise: bool = False) -> list[InstalledApp]:
             text=True,
             encoding="utf-8",
             errors="ignore",
-            timeout=15,
+            timeout=45,  # the first `winget list` after a source update is often slower than 15s
             shell=False,
             creationflags=creationflags,
         )

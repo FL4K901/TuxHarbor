@@ -90,10 +90,14 @@ def detect_suggested_project_dirs() -> list[str]:
     return found
 
 
+GIT_TIMEOUT_SECONDS = 15
+GIT_UNAVAILABLE = -1  # git missing, timed out, or could not be started: the answer is unknown, NOT "clean"
+
+
 def _run_git(project_dir: Path, args: list[str]) -> tuple[int, str]:
     git_bin = shutil.which("git")
     if not git_bin:
-        return 1, ""
+        return GIT_UNAVAILABLE, ""
     try:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         res = subprocess.run(
@@ -103,13 +107,13 @@ def _run_git(project_dir: Path, args: list[str]) -> tuple[int, str]:
             text=True,
             encoding="utf-8",
             errors="ignore",
-            timeout=5,
+            timeout=GIT_TIMEOUT_SECONDS,
             shell=False,
             creationflags=creationflags,
         )
         return res.returncode, (res.stdout or "").strip()
     except (OSError, subprocess.TimeoutExpired):
-        return 1, ""
+        return GIT_UNAVAILABLE, ""
 
 
 def _is_project_root(folder: Path) -> bool:
@@ -215,37 +219,76 @@ def _analyze_single_project(folder: Path) -> ProjectFinding:
     # Git backup safety checks
     if (folder / ".git").exists():
         finding.is_git_repo = True
-        rc_rem, rem_out = _run_git(folder, ["remote"])
-        finding.has_remote = rc_rem == 0 and bool(rem_out.strip())
-        if not finding.has_remote:
+        if not shutil.which("git"):
             finding.backup_warnings.append(
                 {
-                    "severity": "high",
-                    "message": "Git repository has no remote configured — source code exists only on this PC.",
+                    "severity": "warning",
+                    "message": "Git is not installed or not on PATH - could not check this repository for uncommitted or unpushed work; verify it manually.",
                 }
             )
+        else:
+            # A git command that fails or times out means "unknown" and must never be reported as clean.
+            unverified: list[str] = []
 
-        rc_st, st_out = _run_git(folder, ["status", "--porcelain"])
-        if rc_st == 0 and st_out:
-            uncommitted = len([ln for ln in st_out.splitlines() if ln.strip()])
-            finding.uncommitted_count = uncommitted
-            finding.backup_warnings.append(
-                {
-                    "severity": "high",
-                    "message": f"{uncommitted} uncommitted file(s) — commit and push, or copy to an external backup.",
-                }
-            )
+            rc_rem, rem_out = _run_git(folder, ["remote"])
+            if rc_rem != 0:
+                unverified.append("remotes")
+            else:
+                finding.has_remote = bool(rem_out.strip())
+                if not finding.has_remote:
+                    finding.backup_warnings.append(
+                        {
+                            "severity": "high",
+                            "message": "Git repository has no remote configured — source code exists only on this PC.",
+                        }
+                    )
 
-        rc_up, up_out = _run_git(folder, ["rev-list", "--count", "@{u}..HEAD"])
-        if rc_up == 0 and up_out.isdigit() and int(up_out) > 0:
-            unpushed = int(up_out)
-            finding.unpushed_count = unpushed
-            finding.backup_warnings.append(
-                {
-                    "severity": "high",
-                    "message": f"{unpushed} local commit(s) not pushed to remote yet.",
-                }
-            )
+            rc_st, st_out = _run_git(folder, ["status", "--porcelain"])
+            if rc_st != 0:
+                unverified.append("uncommitted changes")
+            elif st_out:
+                uncommitted = len([ln for ln in st_out.splitlines() if ln.strip()])
+                finding.uncommitted_count = uncommitted
+                finding.backup_warnings.append(
+                    {
+                        "severity": "high",
+                        "message": f"{uncommitted} uncommitted file(s) — commit and push, or copy to an external backup.",
+                    }
+                )
+
+            # Commits on ANY local branch that exist on no remote (not just the checked-out branch)
+            if finding.has_remote:
+                rc_up, up_out = _run_git(folder, ["rev-list", "--count", "--branches", "--not", "--remotes"])
+                if rc_up != 0 or not up_out.isdigit():
+                    unverified.append("unpushed commits")
+                elif int(up_out) > 0:
+                    unpushed = int(up_out)
+                    finding.unpushed_count = unpushed
+                    finding.backup_warnings.append(
+                        {
+                            "severity": "high",
+                            "message": f"{unpushed} local commit(s) not pushed to remote yet (across all local branches).",
+                        }
+                    )
+
+            # Stashes are never pushed anywhere
+            rc_stash, stash_out = _run_git(folder, ["stash", "list"])
+            if rc_stash == 0 and stash_out:
+                stashes = len([ln for ln in stash_out.splitlines() if ln.strip()])
+                finding.backup_warnings.append(
+                    {
+                        "severity": "high",
+                        "message": f"{stashes} Git stash(es) exist only on this PC — apply and commit them, or back up the whole folder.",
+                    }
+                )
+
+            if unverified:
+                finding.backup_warnings.append(
+                    {
+                        "severity": "high",
+                        "message": f"Could not verify {', '.join(unverified)} (git returned an error or did not answer in time) — check this repository manually before switching.",
+                    }
+                )
     else:
         finding.backup_warnings.append(
             {

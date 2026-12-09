@@ -2594,7 +2594,7 @@
           "recommended": false,
           "type": "app",
           "packages": {
-            "apt": "virt-manager qemu-kvm",
+            "apt": "virt-manager qemu-system-x86",
             "dnf": "virt-manager qemu-kvm",
             "pacman": "virt-manager qemu-desktop"
           },
@@ -2691,7 +2691,7 @@
       ],
       "linux_packages": {
         "flatpak": "com.valvesoftware.Steam",
-        "apt": "steam",
+        "apt": "steam-installer",
         "dnf": "steam",
         "pacman": "steam"
       },
@@ -3175,7 +3175,7 @@
           "type": "app",
           "packages": {
             "flatpak": "com.valvesoftware.Steam",
-            "apt": "steam",
+            "apt": "steam-installer",
             "dnf": "steam",
             "pacman": "steam"
           },

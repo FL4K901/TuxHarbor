@@ -30,6 +30,28 @@ def _clean_single_line(text: Any, max_len: int = 160) -> str:
     return " ".join(cleaned.split())[:max_len]
 
 
+PM_BINARIES = {"apt": "apt-get", "dnf": "dnf", "pacman": "pacman", "zypper": "zypper"}
+
+
+def _target_pm_override_lines(target_distro: str) -> list[str]:
+    """Bash lines that honour an explicit target package manager chosen at export time (--distro)."""
+    if target_distro not in PM_BINARIES:
+        return []
+    binary = PM_BINARIES[target_distro]
+    return [
+        "",
+        "# Package manager explicitly chosen when this kit was generated",
+        f'TARGET_PM="{target_distro}"',
+        'if [[ "$PM" != "$TARGET_PM" ]]; then',
+        f"  if command -v {binary} >/dev/null 2>&1; then",
+        '    PM="$TARGET_PM"',
+        "  else",
+        '    warn "This kit targets ${TARGET_PM}, which is not available here - using detected: ${PM:-none}"',
+        "  fi",
+        "fi",
+    ]
+
+
 def _pick_packages_for_item(item: dict[str, Any]) -> tuple[str, dict[str, str], str]:
     """Return (target_display_name, packages_dict, target_type) for a selected report item."""
     status = item.get("status", "")
@@ -326,12 +348,13 @@ def generate_linux_script(plan: dict[str, Any]) -> str:
         'if [[ -f /etc/os-release ]]; then',
         '  DISTRO_NAME=$(grep -E "^PRETTY_NAME=" /etc/os-release | cut -d= -f2- | tr -d \'"\')',
         "fi",
+        *_target_pm_override_lines(target_distro),
         'info "Detected system: ${DISTRO_NAME} (package manager: ${PM:-none})"',
         "",
         'if [[ "$AUTO_YES" -eq 0 && "$DRY_RUN" -eq 0 ]]; then',
         '  printf "\\nProceed with installing your selected Linux tools & alternatives? [Y/n] "',
         '  read -r REPLY || REPLY="y"',
-        '  if [[ -n "$REPLY" && ! "$REPLY" =~ ^[Yy]$ ]]; then',
+        '  if [[ -n "$REPLY" && ! "$REPLY" =~ ^[Yy]([Ee][Ss])?$ ]]; then',
         '    info "Cancelled by user."',
         "    exit 0",
         "  fi",
@@ -352,7 +375,8 @@ def generate_linux_script(plan: dict[str, Any]) -> str:
         "# Update package index once",
         'case "$PM" in',
         '  apt)    info "Updating apt package index..."; run_cmd sudo apt-get update ;;',
-        '  pacman) info "Refreshing pacman databases..."; run_cmd sudo pacman -Sy --noconfirm ;;',
+        # Arch does not support partial upgrades: never refresh databases (-Sy) without upgrading (-u)
+        '  pacman) info "Synchronizing and upgrading pacman packages (Arch does not support partial upgrades)..."; run_cmd sudo pacman -Syu --noconfirm ;;',
         "esac",
         "",
     ]

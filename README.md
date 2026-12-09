@@ -57,8 +57,8 @@ Switching from Windows to Linux shouldn't feel like a leap into the unknown. Mos
 
 ### Option 2: Run from Source (Python 3.10+)
 ```bash
-git clone https://github.com/tuxharbor/tuxharbor.git
-cd tuxharbor
+git clone https://github.com/FL4K901/TuxHarbor.git
+cd TuxHarbor
 pip install -e .
 python main.py          # Launch native desktop GUI
 python main.py --demo   # Launch GUI with Demo Mode hint (great on any OS)
